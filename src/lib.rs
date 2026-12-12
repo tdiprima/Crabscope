@@ -8,22 +8,24 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
-use image::{codecs::jpeg::JpegEncoder, imageops::FilterType};
+use fast_image_resize::{ResizeOptions, Resizer};
+use image::{RgbImage, codecs::jpeg::JpegEncoder};
 use moka::sync::Cache;
 use openslide_rs::{
-    Address, DeepZoomGenerator, DeepZoomOptions, OpenSlide, Size, TileInfo,
+    Address, DeepZoomGenerator, DeepZoomOptions, OpenSlide, Region, Size, TileInfo,
     errors::OpenSlideError,
 };
 use std::{
     collections::BTreeMap,
     path::Path as FsPath,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     time::{Instant, UNIX_EPOCH},
 };
 
 const TILE_SIZE: u32 = 256;
 const JPEG_QUALITY: u8 = 80;
 const CACHE_BYTES: u64 = 256 * 1024 * 1024;
+const OVERVIEW_MAX_BYTES: u64 = 64 * 1024 * 1024;
 // Tiles change only when the slide file changes, and the ETag tracks that.
 // `private`: no login yet, so shared proxies must not keep copies.
 const CACHE_CONTROL: &str = "private, max-age=86400";
@@ -33,6 +35,8 @@ pub struct Slide {
     dz: DeepZoomGenerator<Arc<OpenSlide>>,
     /// File size and modification time; part of every tile ETag.
     version: String,
+    /// Whole coarsest slide level, loaded on first use. See `overview`.
+    overview: OnceLock<Option<RgbImage>>,
 }
 
 pub type Slides = Arc<BTreeMap<String, Arc<Slide>>>;
@@ -60,7 +64,8 @@ pub fn load_slides(dir: &FsPath) -> std::io::Result<Slides> {
         let mtime = meta.modified()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let opened = OpenSlide::new(&path).map(Arc::new).and_then(|os| {
             let dz = DeepZoomGenerator::new(os.clone(), DeepZoomOptions::new(TILE_SIZE))?;
-            Ok(Slide { os, dz, version: format!("{:x}-{mtime:x}", meta.len()) })
+            let version = format!("{:x}-{mtime:x}", meta.len());
+            Ok(Slide { os, dz, version, overview: OnceLock::new() })
         });
         match opened {
             Ok(slide) => {
@@ -170,53 +175,88 @@ async fn tile(
     }
 }
 
-/// Pre-renders the DeepZoom levels where the whole slide is one tile. Each of those
-/// reads the entire coarsest slide level (~250 ms on CMU-1), and the viewer asks for
-/// several on first open, so read it once here and shrink it for every such level.
+/// Pre-renders the DeepZoom levels where the whole slide is one tile: the viewer asks
+/// for several of them on first open. This also loads the overview up front.
 fn warm(slides: &Slides, tiles: &Cache<TileKey, Bytes>) {
     for (id, slide) in slides.iter() {
         let start = Instant::now();
-        let single: Vec<u32> = (0..slide.dz.level_count())
-            .filter(|&l| slide.dz.level_tiles()[l as usize] == Size { w: 1, h: 1 })
-            .collect();
-        let Some(&top) = single.last() else { continue };
-        let read = slide.dz.tile_info(top, Address { x: 0, y: 0 }).and_then(|info| {
-            slide.os.read_image_rgb(&coarsest_region(slide, top, info.region))
-        });
-        let full = match read {
-            Ok(img) => img,
-            Err(e) => {
-                eprintln!("{id} warm-up failed: {e}");
-                continue;
+        let single = (0..slide.dz.level_count())
+            .filter(|&l| slide.dz.level_tiles()[l as usize] == Size { w: 1, h: 1 });
+        let mut n = 0;
+        for level in single {
+            match render(slide, level, 0, 0) {
+                Ok(jpeg) => tiles.insert((id.clone(), level, 0, 0), jpeg),
+                Err(e) => eprintln!("{id} warm-up failed: {e}"),
             }
-        };
-        for &level in &single {
-            let size = slide.dz.level_dimensions()[level as usize];
-            tiles.insert((id.clone(), level, 0, 0), encode(fit(full.clone(), size)));
+            n += 1;
         }
         let ms = start.elapsed().as_secs_f64() * 1e3;
-        println!("{id} warmed {} tiles in {ms:.0} ms", single.len());
+        println!("{id} warmed {n} tiles in {ms:.0} ms");
     }
+}
+
+/// The whole coarsest slide level as one image, or `None` if it is too big.
+/// Every DeepZoom level coarser than that slide level reads a large chunk of it
+/// (100-200 ms per tile through OpenSlide on CMU-1); cropping from memory takes ~1 ms.
+// shortcut: slides whose coarsest level is over OVERVIEW_MAX_BYTES (rare, single-level
+// scans) still read from OpenSlide; build a halved in-memory pyramid if those matter.
+fn overview(slide: &Slide) -> Option<&RgbImage> {
+    slide
+        .overview
+        .get_or_init(|| {
+            let level = slide.os.level_count() - 1;
+            let size = slide.os.all_level_dimensions()[level as usize];
+            if u64::from(size.w) * u64::from(size.h) * 3 > OVERVIEW_MAX_BYTES {
+                return None;
+            }
+            let region = Region { size, level, address: Address { x: 0, y: 0 } };
+            slide.os.read_image_rgb(&region).inspect_err(|e| eprintln!("overview failed: {e}")).ok()
+        })
+        .as_ref()
 }
 
 /// Reads one DeepZoom tile and encodes it as JPEG.
 fn render(slide: &Slide, level: u32, col: u32, row: u32) -> Result<Bytes, OpenSlideError> {
-    let TileInfo { region, size } = slide.dz.tile_info(level, Address { x: col, y: row })?;
+    read_tile(slide, level, Address { x: col, y: row }, true).map(|img| encode(&img))
+}
+
+fn read_tile(slide: &Slide, level: u32, at: Address, use_overview: bool) -> Result<RgbImage, OpenSlideError> {
+    let TileInfo { region, size } = slide.dz.tile_info(level, at)?;
     let region = coarsest_region(slide, level, region);
-    Ok(encode(fit(slide.os.read_image_rgb(&region)?, size)))
-}
-
-fn fit(img: image::RgbImage, size: Size) -> image::RgbImage {
-    if img.dimensions() == (size.w, size.h) {
-        return img;
+    let coarsest = slide.os.level_count() - 1;
+    if use_overview && region.level == coarsest && let Some(ov) = overview(slide) {
+        // Region address is in level-0 pixels; crop the same area from the overview.
+        let ds = slide.os.all_level_downsamples()[coarsest as usize];
+        let (x, y) = (f64::from(region.address.x) / ds, f64::from(region.address.y) / ds);
+        let w = f64::from(region.size.w).min(f64::from(ov.width()) - x);
+        let h = f64::from(region.size.h).min(f64::from(ov.height()) - y);
+        let mut out = RgbImage::new(size.w, size.h);
+        Resizer::new()
+            .resize(ov, &mut out, &ResizeOptions::new().crop(x, y, w, h))
+            .expect("crop lies inside the overview");
+        return Ok(out);
     }
-    image::imageops::resize(&img, size.w, size.h, FilterType::Triangle)
+    let img = slide.os.read_image_rgb(&region)?;
+    if img.dimensions() == (size.w, size.h) {
+        return Ok(img);
+    }
+    Ok(fit(&img, size))
 }
 
-fn encode(img: image::RgbImage) -> Bytes {
+/// Resizes with SIMD Lanczos3, the same filter openslide-rs and openslide-python use.
+fn fit(img: &RgbImage, size: Size) -> RgbImage {
+    if img.dimensions() == (size.w, size.h) {
+        return img.clone();
+    }
+    let mut out = RgbImage::new(size.w, size.h);
+    Resizer::new().resize(img, &mut out, None).expect("RGB8 to RGB8 resize cannot fail");
+    out
+}
+
+fn encode(img: &RgbImage) -> Bytes {
     let mut jpeg = Vec::new();
     JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY)
-        .encode_image(&img)
+        .encode_image(img)
         .expect("JPEG encode into a Vec cannot fail");
     jpeg.into()
 }
@@ -279,18 +319,32 @@ mod tests {
         }
     }
 
-    // Warm-up shortcut must serve the same bytes the normal path would render.
+    // Tiles cut from the in-memory overview must match what OpenSlide reads directly.
     #[test]
-    fn warmed_tiles_match_rendered() {
+    fn overview_crop_matches_openslide() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("slides");
+        let slides = load_slides(&dir).unwrap();
+        let slide = &slides["CMU-1"];
+        // dz 12 is a 1:1 crop, dz 11 a 2x shrink, dz 9 a right-edge tile, dz 4 the whole slide.
+        for (level, x, y) in [(12, 5, 5), (11, 5, 4), (9, 1, 0), (4, 0, 0)] {
+            let at = Address { x, y };
+            let a = read_tile(slide, level, at, true).unwrap();
+            let b = read_tile(slide, level, at, false).unwrap();
+            assert_eq!(a.dimensions(), b.dimensions(), "dz {level}");
+            let diff: u64 = a.as_raw().iter().zip(b.as_raw()).map(|(p, q)| u64::from(p.abs_diff(*q))).sum();
+            let mean = diff as f64 / a.as_raw().len() as f64;
+            assert!(mean < 3.0, "dz {level}: mean pixel difference {mean:.2}");
+        }
+    }
+
+    #[test]
+    fn warm_fills_single_tile_levels() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("slides");
         let slides = load_slides(&dir).unwrap();
         let tiles = Cache::new(1000);
         warm(&slides, &tiles);
-        let slide = &slides["CMU-1"];
-        for level in [0, 4, 8] {
-            let warmed = tiles.get(&("CMU-1".to_string(), level, 0, 0)).expect("tile warmed");
-            assert_eq!(warmed, render(slide, level, 0, 0).unwrap(), "dz level {level}");
-        }
-        assert!(tiles.get(&("CMU-1".to_string(), 9, 0, 0)).is_none(), "only 1-tile levels");
+        let key = |level| ("CMU-1".to_string(), level, 0, 0);
+        assert!((0..=8).all(|l| tiles.get(&key(l)).is_some()), "levels 0-8 warmed");
+        assert!(tiles.get(&key(9)).is_none(), "level 9 has 2 tiles; not warmed");
     }
 }

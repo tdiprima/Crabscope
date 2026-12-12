@@ -6,14 +6,21 @@ publish = false
 
 [dependencies]
 axum = "=0.8.9"
+fast_image_resize = { version = "=6.2.0", features = ["image"] }
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
 moka = { version = "=0.12.16", features = ["sync"] }
 openslide-rs = "=3.0.0"
 tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "net"] }
 
 [dev-dependencies]
+http-body-util = "=0.1.5"
+hyper-util = { version = "=0.1.22", features = ["client-legacy", "http1", "tokio"] }
 tower = { version = "=0.5.3", features = ["util"] }
 
-# Image decode/resize is ~20x slower unoptimized; keeps tests and `cargo run` usable.
+# Image decode/resize is ~20x slower unoptimized. Generic image code (e.g. resize) is
+# compiled inside this crate, so optimize it too; keeps tests and `cargo run` fast.
+[profile.dev]
+opt-level = 1
+
 [profile.dev.package."*"]
 opt-level = 2
