@@ -19,6 +19,21 @@ async fn main() -> ExitCode {
     };
     println!("slides: {}", slides.keys().cloned().collect::<Vec<_>>().join(", "));
 
+    // Comma-separated exact origins allowed to use the IIIF API from browser scripts.
+    let cors: Vec<String> = std::env::var("CRABSCOPE_CORS_ORIGINS")
+        .unwrap_or_default()
+        .split(',')
+        .map(|o| o.trim().trim_end_matches('/').to_string())
+        .filter(|o| !o.is_empty())
+        .collect();
+    if let Some(bad) = cors.iter().find(|o| !(o.starts_with("http://") || o.starts_with("https://"))) {
+        eprintln!("CRABSCOPE_CORS_ORIGINS: {bad:?} is not an http(s) origin; wildcards and null are not allowed");
+        return ExitCode::FAILURE;
+    }
+    if !cors.is_empty() {
+        println!("IIIF CORS origins: {}", cors.join(", "));
+    }
+
     let listener = match tokio::net::TcpListener::bind(ADDR).await {
         Ok(l) => l,
         Err(e) => {
@@ -27,7 +42,7 @@ async fn main() -> ExitCode {
         }
     };
     println!("open http://{ADDR}/");
-    if let Err(e) = axum::serve(listener, crabscope::app(slides)).await {
+    if let Err(e) = axum::serve(listener, crabscope::app(slides, cors)).await {
         eprintln!("server error: {e}");
         return ExitCode::FAILURE;
     }

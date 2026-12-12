@@ -14,6 +14,10 @@
   <header>
     <h1>Crabscope</h1>
     <label>Slide <select id="slide"></select></label>
+    <label>Protocol <select id="protocol">
+      <option value="dzi">DeepZoom</option>
+      <option value="iiif">IIIF 3.0</option>
+    </select></label>
   </header>
   <div id="viewer"></div>
   <script src="/openseadragon.min.js"></script>
@@ -25,8 +29,13 @@
       maxZoomPixelRatio: 2,
     });
     const select = document.getElementById("slide");
-    const open = id => viewer.open("/slides/" + encodeURIComponent(id) + ".dzi");
+    const protocol = document.getElementById("protocol");
+    const open = id => {
+      const enc = encodeURIComponent(id);
+      viewer.open(protocol.value === "iiif" ? "/iiif/" + enc + "/info.json" : "/slides/" + enc + ".dzi");
+    };
     select.addEventListener("change", () => open(select.value));
+    protocol.addEventListener("change", () => open(select.value));
 
     fetch("/slides").then(r => r.json()).then(ids => {
       for (const id of ids) {

@@ -1,8 +1,8 @@
 # Crabscope
 
-A fast whole-slide image (WSI) tile server in Rust. It serves pathology slides as
-DeepZoom tiles, cut on demand, to an OpenSeadragon viewer. One binary, no
-pre-generated tiles.
+A fast whole-slide image (WSI) tile server in Rust. It serves pathology slides
+over DeepZoom and the IIIF Image API 3.0, cut on demand, to OpenSeadragon or any
+IIIF viewer. One binary, no pre-generated tiles.
 
 ## Run
 
@@ -24,9 +24,37 @@ login yet, so do not expose it on a network with non-public slides.
 | `GET /slides` | Slide ids as JSON |
 | `GET /slides/{id}.dzi` | DeepZoom descriptor |
 | `GET /slides/{id}_files/{level}/{col}_{row}.jpeg` | One 256 px JPEG tile |
+| `GET /iiif/{id}/info.json` | IIIF Image API 3.0 image information |
+| `GET /iiif/{id}/{region}/{size}/{rotation}/{quality}.{format}` | IIIF image request |
 
 Slide ids are the file names in the slide folder without the extension. Unknown
-ids and out-of-range tiles return `404`.
+ids and out-of-range tiles return `404`. The viewer page switches between
+DeepZoom and IIIF.
+
+### IIIF
+
+Compliance level 1, plus `regionByPct`, `sizeByPct`, `sizeByConfinedWh`,
+`sizeUpscaling` and `jsonldMediaType`:
+
+- region: `full`, `square`, `x,y,w,h`, `pct:x,y,w,h`
+- size: `max`, `w,`, `,h`, `w,h`, `!w,h`, `pct:n`, each with optional `^` to upscale
+- rotation `0`, quality `default` or `color`, format `jpg`
+
+Output is capped at 4096 px per side (`maxWidth`/`maxHeight`; `max` is fitted to
+it). A request that would read more than 32 MP from the slide reads a coarser
+level instead, or gets `400` if none is small enough. Unsupported values get
+`400`. IIIF responses are cached and carry ETags like tiles.
+
+Example: `http://127.0.0.1:3000/iiif/CMU-1/full/!800,800/0/default.jpg`
+
+The `id` in `info.json` is built from the request's `Host` header. Viewers on
+another origin (e.g. caMicroscope or Mirador) need CORS; list their exact origins:
+
+```sh
+CRABSCOPE_CORS_ORIGINS=https://viewer.example.org,http://localhost:8080 cargo run --release
+```
+
+Wildcards and `null` are refused. Only IIIF responses get CORS headers.
 
 ## How it is fast
 
@@ -44,7 +72,7 @@ ids and out-of-range tiles return `404`.
 ## Test
 
 ```sh
-cargo test   # needs scripts/fetch-slides.sh first; about 2 s once built
+cargo test   # needs scripts/fetch-slides.sh first; about 3 s once built
 ```
 
 ## Benchmark
@@ -135,6 +163,7 @@ scripts/bench.sh gunicorn-16 'http://127.0.0.1:5050/slide_files/{tile}.jpeg' -- 
 
 ```
 src/lib.rs              server: routes, tile cutting, cache
+src/iiif.rs             IIIF request parsing and info.json
 src/main.rs             startup
 static/                 viewer page and OpenSeadragon (with its licence)
 tests/tiles.rs          HTTP tests: tiles, 404s, cache headers

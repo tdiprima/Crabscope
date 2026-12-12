@@ -158,6 +158,8 @@ dependencies = [
  "image",
  "moka",
  "openslide-rs",
+ "percent-encoding",
+ "serde_json",
  "tokio",
  "tower",
 ]
