@@ -27,6 +27,12 @@
       showNavigationControl: false,
       showNavigator: true,
       maxZoomPixelRatio: 2,
+      // OpenSeadragon's defaults request 1 new tile per frame and glide 1.2 s per zoom,
+      // so tiles trickled in for 5-7 s after each zoom. Measured on CMU-1: these cut it
+      // to about 1.5-2 s until the view is sharp.
+      maxTilesPerFrame: 24,
+      immediateRender: true, // skip intermediate levels; jump to the level being shown
+      animationTime: 0.6,
     });
     const select = document.getElementById("slide");
     const protocol = document.getElementById("protocol");

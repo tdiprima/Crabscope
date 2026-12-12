@@ -85,6 +85,31 @@ background thread loads each overview and pre-makes the tiles for the DeepZoom
 levels where the whole slide is one tile (levels 0–8 on `CMU-1`). This takes about
 350 ms per slide.
 
+### Viewer settings
+
+The viewer page (`static/index.html`) changes three OpenSeadragon 6.1.1 defaults:
+
+| Option | Default | Crabscope | Effect |
+|---|---|---|---|
+| `maxTilesPerFrame` | 1 | 24 | Requests tiles in parallel. With the default, tiles load one after another once a zoom ends. |
+| `immediateRender` | false | true | Loads only the zoom level being shown, not each level in between. |
+| `animationTime` | 1.2 s | 0.6 s | Shorter zoom and pan glide. |
+
+Measured in Chrome on `CMU-1`, zooming into a spot not visited before (2.5x
+display density):
+
+| Zoom steps | Defaults | These settings |
+|---|---|---|
+| First 3 steps from the whole-slide view | 1.2–6.7 s | 1.0–1.6 s |
+| Deeper steps, down to full resolution | 1.1–7.1 s | 0.46–0.62 s |
+
+The time is measured from the start of the zoom until no tiles are loading. The
+server was not the bottleneck: with every tile already cached on the server,
+zooms took just as long. The remaining limit on the first steps is the browser
+fetching about 100 tiles per view over HTTP/1.1, about 6 at a time. Tiles of
+512 px cut the request count by two-thirds but were slower to produce, so overall
+time did not improve.
+
 ## Command line and exit codes
 
 ```
