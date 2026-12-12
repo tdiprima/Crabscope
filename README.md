@@ -59,7 +59,8 @@ cargo build --release
 scripts/bench.sh crabscope 'http://127.0.0.1:3000/slides/CMU-1_files/{tile}.jpeg' -- ./target/release/crabscope
 ```
 
-It starts the server, measures time to the first tile and peak memory, then runs
+It starts the server, measures time to the first tile and peak memory (the
+server plus any worker processes), then runs
 two oha passes with 16 connections: **cold** (291 requests sampled from the session
 on a fresh server, mostly cache misses) and **warm** (10 s of sustained load, all
 cache hits). To compare another DeepZoom server, give its tile URL template and
@@ -77,16 +78,58 @@ awk '$1=="CMU-1" && $2 ~ /^[0-9]+\/[0-9]+_[0-9]+$/ {print $2}' server.log > benc
 ### Results
 
 `CMU-1.svs` (46000 x 32914 px, 177 MB), MacBook Pro, Intel Core i9-9980HK
-(8 cores / 16 threads), 32 GB RAM, macOS 26.7.3. Client and server on the same
-machine. Median of 3 runs, 2026-12-12.
+(8 cores / 16 threads), 32 GB RAM, macOS 26.7.3, OpenSlide 4.0.1. Client and
+server on the same machine. Median of 3 runs per server, 2026-12-12.
 
-| Server | Binary | First tile | Peak RSS | Cold req/s | Cold p50 | Cold p99 | Warm req/s | Warm p50 | Warm p99 |
+| Server | Install size | First tile | Peak memory | Cold req/s | Cold p50 | Cold p99 | Warm req/s | Warm p50 | Warm p99 |
 |---|---|---|---|---|---|---|---|---|---|
-| Crabscope 0.1.0 | 4.0 MB | 364 ms | 228 MB | 1321 | 3.54 ms | 69.22 ms | 18373 | 0.82 ms | 1.41 ms |
-| Department server | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
+| **Crabscope 0.1.0** | 4.0 MB binary | 335 ms | 227 MB | **1359** | **3.21 ms** | **69.6 ms** | **19050** | **0.80 ms** | **1.30 ms** |
+| openslide-python, Flask dev server | 35 MB venv | 503 ms | 625 MB | 131 | 75.6 ms | 358 ms | 118 | 83.4 ms | 423 ms |
+| openslide-python, gunicorn, 16 workers | 35 MB venv | 449 ms | 4465 MB | 108 | 93.9 ms | 483 ms | 116 | 89.9 ms | 430 ms |
 
-"First tile" is the time from launch until the first session tile is served,
-including opening both test slides and loading the overview of `CMU-1`.
+On this session Crabscope serves 10–13x the requests per second of
+openslide-python with cold caches and about 160x with warm ones. It answers in
+3 ms instead of 75–94 ms (median), and uses about a third of the memory of the
+single-process server.
+
+- "First tile": time from launch until the first session tile is served.
+- "Peak memory": highest total RSS of the server and its worker processes,
+  sampled every 0.2 s.
+- "Cold" and "warm" are the same for openslide-python: it has no tile cache,
+  so every request reads the slide again.
+- 16 gunicorn workers do not help: each tile costs ~90 ms of CPU and the
+  machine has 8 cores. Part of that cost is the level-selection issue above:
+  openslide-python's DeepZoom also reads 1024 x 1024 px from a finer level for
+  DeepZoom levels 12 and 14 of this slide, where 256 x 256 px would do.
+
+#### Baseline
+
+The department's servers (QuIP, Halcyon) were not available to run here, so
+the baseline is the DeepZoom example server that ships with openslide-python
+v1.4.7, the reference DeepZoom implementation. Both servers use the same
+OpenSlide library, 256 px tiles, no overlap, JPEG quality 80, the full slide
+area and no ICC color conversion, so they serve the same tile grid. To
+reproduce (in any scratch folder):
+
+```sh
+python3 -m venv venv
+venv/bin/pip install openslide-python==1.4.7 flask==3.1.3 gunicorn==27.0.1
+mkdir -p src/templates
+base=https://raw.githubusercontent.com/openslide/openslide-python/v1.4.7/examples/deepzoom
+curl -fL -o src/deepzoom_server.py $base/deepzoom_server.py
+curl -fL -o src/templates/slide-multipane.html $base/templates/slide-multipane.html
+```
+
+Then, from the Crabscope folder, with `B` set to that scratch folder and `S` to
+the absolute path of `slides/CMU-1.svs` (port 5000 is taken by macOS AirPlay):
+
+```sh
+scripts/bench.sh flask-dev 'http://127.0.0.1:5050/slide_files/{tile}.jpeg' -- \
+  $B/venv/bin/python -I $B/src/deepzoom_server.py -p 5050 -s 256 -e 0 -Q 80 -B --color-mode ignore $S
+scripts/bench.sh gunicorn-16 'http://127.0.0.1:5050/slide_files/{tile}.jpeg' -- \
+  $B/venv/bin/gunicorn -w 16 -b 127.0.0.1:5050 --chdir $B/src \
+  "deepzoom_server:create_app(config={'DEEPZOOM_SLIDE': '$S', 'DEEPZOOM_TILE_SIZE': 256, 'DEEPZOOM_OVERLAP': 0, 'DEEPZOOM_TILE_QUALITY': 80, 'DEEPZOOM_LIMIT_BOUNDS': False, 'DEEPZOOM_COLOR_MODE': 'ignore'})"
+```
 
 ## Layout
 
