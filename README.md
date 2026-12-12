@@ -16,6 +16,8 @@ cargo run --release       # or: cargo run --release -- /path/to/slide/folder
 Open <http://127.0.0.1:3000/>. The server listens on 127.0.0.1 only: there is no
 login yet, so do not expose it on a network with non-public slides.
 
+Full setup, options and troubleshooting: [RUNSHEET.md](RUNSHEET.md).
+
 ## Endpoints
 
 | Route | Returns |
