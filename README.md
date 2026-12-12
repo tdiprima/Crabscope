@@ -95,23 +95,24 @@ cache hits). To compare another DeepZoom server, give its tile URL template and
 start command the same way. Without a start command the script benchmarks a
 server that is already running and fills in only the oha columns.
 
-To record a new session, run the server, use the viewer, then turn the log into
-a session file:
+To record a new session, run the server, use the viewer in DeepZoom mode, then
+turn the log into a session file:
 
 ```sh
 ./target/release/crabscope | tee server.log
-awk '$1=="CMU-1" && $2 ~ /^[0-9]+\/[0-9]+_[0-9]+$/ {print $2}' server.log > bench/my-session.txt
+awk 'sub("^dz/CMU-1/", "", $1) {print $1}' server.log > bench/my-session.txt
 ```
 
 ### Results
 
 `CMU-1.svs` (46000 x 32914 px, 177 MB), MacBook Pro, Intel Core i9-9980HK
 (8 cores / 16 threads), 32 GB RAM, macOS 26.7.3, OpenSlide 4.0.1. Client and
-server on the same machine. Median of 3 runs per server, 2026-12-12.
+server on the same machine. Median of 3 runs per server, 2026-12-12. Crabscope
+was re-measured after IIIF was added; the results were within run-to-run noise.
 
 | Server | Install size | First tile | Peak memory | Cold req/s | Cold p50 | Cold p99 | Warm req/s | Warm p50 | Warm p99 |
 |---|---|---|---|---|---|---|---|---|---|
-| **Crabscope 0.1.0** | 4.0 MB binary | 335 ms | 227 MB | **1359** | **3.21 ms** | **69.6 ms** | **19050** | **0.80 ms** | **1.30 ms** |
+| **Crabscope 0.1.0** | 4.2 MB binary | 335 ms | 227 MB | **1359** | **3.21 ms** | **69.6 ms** | **19050** | **0.80 ms** | **1.30 ms** |
 | openslide-python, Flask dev server | 35 MB venv | 503 ms | 625 MB | 131 | 75.6 ms | 358 ms | 118 | 83.4 ms | 423 ms |
 | openslide-python, gunicorn, 16 workers | 35 MB venv | 449 ms | 4465 MB | 108 | 93.9 ms | 483 ms | 116 | 89.9 ms | 430 ms |
 
@@ -166,7 +167,7 @@ src/lib.rs              server: routes, tile cutting, cache
 src/iiif.rs             IIIF request parsing and info.json
 src/main.rs             startup
 static/                 viewer page and OpenSeadragon (with its licence)
-tests/tiles.rs          HTTP tests: tiles, 404s, cache headers
+tests/tiles.rs          HTTP tests: DeepZoom and IIIF, errors, cache, ETags, CORS
 scripts/fetch-slides.sh downloads the test slides
 scripts/bench.sh        benchmark
 bench/                  recorded sessions
