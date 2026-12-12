@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Crabscope</title>
+  <style>
+    html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+    header { display: flex; gap: 1rem; align-items: center; padding: 0.5rem 1rem; background: #1f2933; color: #fff; }
+    header h1 { font-size: 1.1rem; margin: 0; }
+    #viewer { position: absolute; top: 2.75rem; bottom: 0; left: 0; right: 0; background: #000; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Crabscope</h1>
+    <label>Slide <select id="slide"></select></label>
+  </header>
+  <div id="viewer"></div>
+  <script src="/openseadragon.min.js"></script>
+  <script>
+    const viewer = OpenSeadragon({
+      id: "viewer",
+      showNavigationControl: false,
+      showNavigator: true,
+      maxZoomPixelRatio: 2,
+    });
+    const select = document.getElementById("slide");
+    const open = id => viewer.open("/slides/" + encodeURIComponent(id) + ".dzi");
+    select.addEventListener("change", () => open(select.value));
+
+    fetch("/slides").then(r => r.json()).then(ids => {
+      for (const id of ids) {
+        const opt = document.createElement("option");
+        opt.value = id;
+        opt.textContent = id;
+        select.append(opt);
+      }
+      select.value = ids.includes("CMU-1") ? "CMU-1" : ids[0];
+      open(select.value);
+    });
+  </script>
+</body>
+</html>

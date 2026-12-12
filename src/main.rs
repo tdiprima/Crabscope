@@ -1,27 +1,35 @@
-use openslide_rs::OpenSlide;
-use std::process::ExitCode;
+use std::{path::PathBuf, process::ExitCode};
 
-fn main() -> ExitCode {
-    let path = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "slides/CMU-1.svs".to_string());
+// No login yet: listen on loopback only, so slides are not exposed on the network.
+const ADDR: &str = "127.0.0.1:3000";
 
-    let slide = match OpenSlide::new(&path) {
-        Ok(slide) => slide,
+#[tokio::main]
+async fn main() -> ExitCode {
+    let dir = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "slides".into()));
+    let slides = match crabscope::load_slides(&dir) {
+        Ok(s) if !s.is_empty() => s,
+        Ok(_) => {
+            eprintln!("no slides found in {}; run scripts/fetch-slides.sh", dir.display());
+            return ExitCode::FAILURE;
+        }
         Err(e) => {
-            eprintln!("cannot open {path}: {e}");
-            eprintln!("run scripts/fetch-slides.sh first");
+            eprintln!("cannot read {}: {e}; run scripts/fetch-slides.sh", dir.display());
             return ExitCode::FAILURE;
         }
     };
+    println!("slides: {}", slides.keys().cloned().collect::<Vec<_>>().join(", "));
 
-    let dims = slide.all_level_dimensions();
-    let downsamples = slide.all_level_downsamples();
-    println!("{path}");
-    println!("dimensions: {} x {}", dims[0].w, dims[0].h);
-    println!("levels: {}", slide.level_count());
-    for (level, (size, ds)) in dims.iter().zip(downsamples).enumerate() {
-        println!("  level {level}: {} x {} (downsample {ds:.2})", size.w, size.h);
+    let listener = match tokio::net::TcpListener::bind(ADDR).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("cannot bind {ADDR}: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    println!("open http://{ADDR}/");
+    if let Err(e) = axum::serve(listener, crabscope::app(slides)).await {
+        eprintln!("server error: {e}");
+        return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
 }
