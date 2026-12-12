@@ -1,5 +1,8 @@
 # Crabscope Runsheet
 
+Back to [README.md](README.md). Endpoints, internals and benchmark results:
+[TECHNICAL.md](TECHNICAL.md).
+
 Run every command from the `Crabscope/` folder.
 
 ## 1. One-time setup
@@ -87,7 +90,8 @@ scripts/bench.sh crabscope 'http://127.0.0.1:3000/slides/CMU-1_files/{tile}.jpeg
 ```
 
 The server must not already be running: the script starts and stops its own. See
-the README for the column meanings and how to benchmark other servers.
+[TECHNICAL.md](TECHNICAL.md#benchmark) for the column meanings and how to
+benchmark other servers.
 
 ## Troubleshooting
 
