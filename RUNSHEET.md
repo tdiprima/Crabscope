@@ -99,3 +99,5 @@ the README for the column meanings and how to benchmark other servers.
 | `cannot bind 127.0.0.1:3000: Address already in use` | Another Crabscope (or other app) is on port 3000. Stop it: `lsof -i :3000`. |
 | `CRABSCOPE_CORS_ORIGINS: "*" is not an http(s) origin` | List exact origins such as `https://host:port`; wildcards are not allowed. |
 | Tests fail with `CMU-1.svs missing` | Run `scripts/fetch-slides.sh`. |
+
+<br>
