@@ -1,6 +1,6 @@
 use axum::{
     body::{Body, to_bytes},
-    http::{Request, StatusCode},
+    http::{HeaderMap, Request, StatusCode, header},
 };
 use tower::ServiceExt;
 
@@ -8,16 +8,43 @@ const SLIDE: &str = "CMU-1-Small-Region";
 // 2220 x 2967 px: ceil(log2(2967)) = 12, so DeepZoom levels are 0..=12.
 const TOP: u32 = 12;
 
-async fn get(uri: &str) -> (StatusCode, Vec<u8>) {
+fn app() -> axum::Router {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("slides");
     let slides = crabscope::load_slides(&dir).expect("slides/ missing: run scripts/fetch-slides.sh");
     assert!(slides.contains_key(SLIDE), "{SLIDE}.svs missing: run scripts/fetch-slides.sh");
-    let res = crabscope::app(slides)
-        .oneshot(Request::get(uri).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = res.status();
-    (status, to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec())
+    crabscope::app(slides)
+}
+
+async fn send(app: &axum::Router, req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let res = app.clone().oneshot(req).await.unwrap();
+    let (parts, body) = res.into_parts();
+    (parts.status, parts.headers, to_bytes(body, usize::MAX).await.unwrap().to_vec())
+}
+
+async fn get(uri: &str) -> (StatusCode, Vec<u8>) {
+    let (status, _, body) = send(&app(), Request::get(uri).body(Body::empty()).unwrap()).await;
+    (status, body)
+}
+
+#[tokio::test]
+async fn cached_tile_and_etag() {
+    let app = app();
+    let uri = format!("/slides/{SLIDE}_files/{TOP}/1_1.jpeg");
+    let (status, headers, first) = send(&app, Request::get(&uri).body(Body::empty()).unwrap()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(headers[header::CACHE_CONTROL], "private, max-age=86400");
+    let etag = headers[header::ETAG].clone();
+
+    // Second request comes from the cache and must be byte-identical.
+    let (status, _, second) = send(&app, Request::get(&uri).body(Body::empty()).unwrap()).await;
+    assert_eq!((status, &second), (StatusCode::OK, &first));
+
+    let conditional = |tag| Request::get(&uri).header(header::IF_NONE_MATCH, tag).body(Body::empty()).unwrap();
+    let (status, headers, body) = send(&app, conditional(etag.clone())).await;
+    assert_eq!((status, body.len()), (StatusCode::NOT_MODIFIED, 0));
+    assert_eq!(headers[header::ETAG], etag);
+    let (status, _, _) = send(&app, conditional("\"stale\"".parse().unwrap())).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]

@@ -7,8 +7,13 @@ publish = false
 [dependencies]
 axum = "=0.8.9"
 image = { version = "=0.25.10", default-features = false, features = ["jpeg"] }
+moka = { version = "=0.12.16", features = ["sync"] }
 openslide-rs = "=3.0.0"
 tokio = { version = "=1.54.2", features = ["rt-multi-thread", "macros", "net"] }
 
 [dev-dependencies]
 tower = { version = "=0.5.3", features = ["util"] }
+
+# Image decode/resize is ~20x slower unoptimized; keeps tests and `cargo run` usable.
+[profile.dev.package."*"]
+opt-level = 2
