@@ -93,6 +93,26 @@ The server must not already be running: the script starts and stops its own. See
 [TECHNICAL.md](TECHNICAL.md#benchmark) for the column meanings and how to
 benchmark other servers.
 
+## 8. Reader shootout: OpenSlide against wsi-rs (optional)
+
+Times the same region reads through OpenSlide and the pure-Rust
+[wsi-rs](https://crates.io/crates/wsi-rs). It lives in its own package,
+`bench/readers`, so it does not change how Crabscope builds.
+
+```sh
+rustup toolchain install 1.99.0      # once: wsi-rs needs Rust 1.99 or newer
+scripts/fetch-bench-slides.sh        # once: 13 public test slides, 2.9 GB, into bench/slides/
+RUSTUP_TOOLCHAIN=1.99.0 scripts/bench-readers.sh > results.md
+```
+
+The run takes about 8 minutes. `results.md` gets a markdown table with one row
+per slide and workload: milliseconds per read for each library, and the wsi-rs
+speedup (above 1 means wsi-rs is faster). The terminal shows each slide's levels
+and a pixel comparison of 20 tiles; a mean difference far above 0 means the two
+libraries returned different pixels, so that slide's speedup is not like for like.
+
+Close other heavy programs first: the timings are wall-clock.
+
 ## Troubleshooting
 
 | Symptom | Fix |
@@ -103,5 +123,6 @@ benchmark other servers.
 | `cannot bind 127.0.0.1:3000: Address already in use` | Another Crabscope (or other app) is on port 3000. Stop it: `lsof -i :3000`. |
 | `CRABSCOPE_CORS_ORIGINS: "*" is not an http(s) origin` | List exact origins such as `https://host:port`; wildcards are not allowed. |
 | Tests fail with `CMU-1.svs missing` | Run `scripts/fetch-slides.sh`. |
+| `bench-readers.sh` fails: `rustc 1.98.0 is not supported by ... wsi-rs` | Install Rust 1.99 and set `RUSTUP_TOOLCHAIN=1.99.0` (step 8). |
 
 <br>

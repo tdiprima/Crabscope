@@ -251,6 +251,81 @@ scripts/bench.sh gunicorn-16 'http://127.0.0.1:5050/slide_files/{tile}.jpeg' -- 
   "deepzoom_server:create_app(config={'DEEPZOOM_SLIDE': '$S', 'DEEPZOOM_TILE_SIZE': 256, 'DEEPZOOM_OVERLAP': 0, 'DEEPZOOM_TILE_QUALITY': 80, 'DEEPZOOM_LIMIT_BOUNDS': False, 'DEEPZOOM_COLOR_MODE': 'ignore'})"
 ```
 
+## Reader shootout: OpenSlide against wsi-rs
+
+Crabscope reads slides through OpenSlide. `bench/readers` times the same reads
+through [wsi-rs](https://crates.io/crates/wsi-rs) 0.9.2, a pure-Rust reader, to
+see whether a swap would pay. It is a separate package because wsi-rs needs
+Rust 1.99. To run it, see [RUNSHEET.md](RUNSHEET.md), step 8.
+
+Each read is a rectangle of one slide level decoded to RGB8, as in Crabscope's
+render path (`read_image_rgb` for OpenSlide, `read_region` then `into_rgb` for
+wsi-rs). Resizing and JPEG encoding are not timed. The workloads:
+
+- **Random tiles:** 200 grid-aligned 256 px tiles from the middle 60% of level 0.
+- **Panning:** a 12 x 12 block of neighboring 256 px tiles at the center of level 0.
+- **Region:** eight 2048 px squares from level 0.
+- **8 threads:** 800 random 256 px tiles of level 0, read by 8 threads sharing one handle.
+
+Every round opens a fresh handle, so each library's tile cache starts empty.
+Rounds alternate between the libraries; the fastest of 3 counts. The file cache
+is warm. Both libraries keep their default cache sizes.
+
+### Results
+
+Test setup: the machine above, OpenSlide 4.0.1 through openslide-rs 3.0.0,
+wsi-rs 0.9.2 with no GPU feature, Rust 1.99.0, 2026-12-15. Slides are from the
+[OpenSlide test data](https://openslide.cs.cmu.edu/download/openslide-testdata/).
+
+Times are milliseconds per read, OpenSlide / wsi-rs. Speedup is OpenSlide time
+divided by wsi-rs time: above 1 means wsi-rs is faster.
+
+| Slide | Codec | Random tiles | Speedup | Panning speedup | Region speedup | 8 threads | Speedup | Same pixels |
+|---|---|---|---:|---:|---:|---|---:|---|
+| Aperio `CMU-1.svs` | JPEG | 2.62 / 0.22 | 11.9x | 17.8x | 49.9x | 0.41 / 0.09 | 4.4x | yes |
+| Generic TIFF `CMU-1.tiff` | JPEG | 2.74 / 0.26 | 10.7x | 13.9x | 43.1x | 0.42 / 0.11 | 4.0x | yes |
+| Hamamatsu `CMU-1.ndpi` | JPEG | 11.16 / 2.75 | 4.1x | 8.2x | 9.7x | 1.53 / 0.93 | 1.6x | yes |
+| Hamamatsu `CMU-2.ndpi` | JPEG | 67.53 / 2.85 | 23.7x | 36.6x | 17.3x | 3.89 / 1.05 | 3.7x | yes |
+| Philips `Philips-1.tiff` | JPEG | 3.73 / 1.41 | 2.6x | 5.8x | 30.2x | 0.60 / 0.56 | 1.07x | yes |
+| Trestle `CMU-1.tif` | JPEG | 5.70 / 1.35 | 4.2x | 3.8x | 4.0x | 0.76 / 0.69 | 1.10x | yes |
+| Aperio `CMU-1-JP2K-33005.svs` | JPEG 2000 | 9.15 / 3.95 | 2.3x | 1.4x | 5.4x | 1.42 / 4.54 | 0.31x | yes (max difference 1) |
+| Aperio `JP2K-33003-1.svs` | JPEG 2000 | 5.75 / 5.07 | 1.14x | 1.4x | 11.8x | 0.81 / 1.48 | 0.55x | yes (max difference 2) |
+| DICOM `JP2K-33003-1` | JPEG 2000 | 5.35 / 4.95 | 1.08x | 1.15x | 6.0x | 0.81 / 1.46 | 0.56x | no (mean difference 62) |
+| Mirax `CMU-1.mrxs` | JPEG | 0.92 / 0.51 | 1.8x | 5.3x | 2.3x | 0.15 / 0.26 | 0.59x | no (mean difference 217) |
+
+"Same pixels" compares 20 of the random tiles, per 8-bit channel.
+
+Every workload, including open time, middle-level tiles and 8-thread panning:
+[bench/readers-results.md](bench/readers-results.md).
+
+What the numbers say:
+
+- **JPEG slides, one read at a time:** wsi-rs is 2.6x to 24x faster per tile.
+- **JPEG slides, 8 threads:** three slides are 3.7x to 4.4x faster, three are
+  1.07x to 1.6x.
+- **JPEG 2000, one read at a time:** 1.08x to 2.3x faster per tile.
+- **JPEG 2000, 8 threads:** wsi-rs is 2x to 3x slower than OpenSlide. The cause
+  was not investigated.
+- **DICOM and Mirax:** the libraries return different pixels for the same
+  request, so those speedups are not like for like. Which library is wrong was
+  not checked.
+
+Crabscope renders tiles in parallel, so the 8-thread column is the closest to
+the server under load. There wsi-rs is at least 2x faster on 3 of the 10 slides
+and slower on 4.
+
+Three more slides gave no comparison:
+
+- **Olympus `OS-2.vsi`:** OpenSlide 4.0.1 does not read VSI. wsi-rs does:
+  15.1 ms per random tile, 4.9 ms with 8 threads.
+- **Ventana `Ventana-1.bif`:** OpenSlide fails with `Bad direction attribute
+  "LEFT"`. wsi-rs opens it; its output was not verified.
+- **Leica `Leica-1.scn`:** the libraries report different level sizes
+  (OpenSlide 53130 x 153470, wsi-rs 36832 x 38432), so it was skipped.
+
+Limits of this test: 13 files but few distinct specimens (`CMU-1` appears in six
+formats), all public test slides, one machine, and one run of 3 rounds.
+
 ## Project layout
 
 ```
@@ -261,7 +336,10 @@ static/                 viewer page and OpenSeadragon (with its licence)
 tests/tiles.rs          HTTP tests
 scripts/fetch-slides.sh downloads the test slides
 scripts/bench.sh        benchmark
-bench/                  recorded sessions
+bench/                  recorded sessions, shootout results
+bench/readers/          reader shootout: OpenSlide against wsi-rs
+scripts/fetch-bench-slides.sh  downloads the shootout slides into bench/slides/
+scripts/bench-readers.sh       runs the shootout
 ```
 
 <br>
