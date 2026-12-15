@@ -1,4 +1,5 @@
-# Crabscope
+# Crabscope 🦀 
+![Rust](https://img.shields.io/badge/Rust-000000?style=for-the-badge&logo=rust&logoColor=white)   
 
 Crabscope shows whole-slide pathology scans (Aperio SVS and other OpenSlide
 formats) in a web browser, with smooth pan and zoom from the whole slide down to
