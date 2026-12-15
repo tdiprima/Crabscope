@@ -1,0 +1,13 @@
+# Reader shootout: OpenSlide (what Crabscope uses) against the pure-Rust wsi-rs.
+# A separate package so wsi-rs's Rust 1.99 requirement does not reach Crabscope.
+[package]
+name = "readers"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+openslide-rs = "=3.0.0"
+wsi-rs = "=0.9.2"
+
+[workspace]
